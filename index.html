@@ -116,6 +116,28 @@ details.hist summary{font-weight:650;padding:6px 2px;color:var(--muted)}
   opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw;text-align:center}
 .toast.show{opacity:1}
 .hapt{position:fixed;left:-200px;top:0;opacity:.01;pointer-events:none}
+
+/* read the letters (for a label that will not scan) */
+.letters{display:block;width:100%;margin-top:10px;padding:12px 10px;border-radius:12px;background:var(--surface);border:1px solid var(--line);
+  font-weight:650;font-size:16px;text-align:center}
+.letters small{display:block;font-size:13px;font-weight:500;color:var(--muted);margin-top:1px}
+.letters:disabled{opacity:.45}
+.letters.busy{background:var(--surface2)}
+.sheet{position:fixed;inset:0;z-index:60;display:flex;align-items:flex-end;justify-content:center;background:rgba(8,10,16,.55)}
+.sheet-card{width:100%;max-width:640px;max-height:86vh;overflow:auto;background:var(--surface);border-radius:18px 18px 0 0;
+  padding:18px 16px calc(16px + env(safe-area-inset-bottom))}
+.sheet-kicker{font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.sheet-title{font-size:26px;font-weight:800;line-height:1.15;margin-top:4px}
+.sheet-sub{font-size:14px;color:var(--muted);margin-top:4px}
+.sheet-actions{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+.sheet-actions .btn{flex:none;width:100%}
+.sheet-list{margin-top:12px;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+.sheet-list:empty{display:none}
+.sheet-list button{display:flex;justify-content:space-between;gap:10px;width:100%;padding:13px 14px;text-align:left;font-weight:600;border-top:1px solid var(--line)}
+.sheet-list button:first-child{border-top:0}
+.sheet-list .cnt{color:var(--muted);font-weight:500;font-variant-numeric:tabular-nums}
+.sheet-list .grp{padding:8px 14px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);background:var(--surface2);border-top:1px solid var(--line)}
+.sheet-list .grp:first-child{border-top:0}
 </style>
 </head>
 <body>
@@ -137,6 +159,8 @@ details.hist summary{font-weight:650;padding:6px 2px;color:var(--muted)}
     <button class="start" id="startBtn"><span id="startText">Tap to start scanning</span><small id="startSub">Point the red line across a box label.</small></button>
     <button class="torch" id="torchBtn" aria-pressed="false" hidden>Light</button>
   </section>
+
+  <button class="letters" id="lettersBtn" disabled><span id="lettersText">Read the letters</span><small id="lettersSub">For a label that will not scan. Keep the whole label in view.</small></button>
 
   <section class="last" aria-live="polite">
     <div class="last-name muted" id="lastName">No scans yet</div>
@@ -167,6 +191,15 @@ details.hist summary{font-weight:650;padding:6px 2px;color:var(--muted)}
 
 <div class="flash" id="flash" aria-hidden="true"><div class="flash-name" id="flashName"></div><div class="flash-sub" id="flashSub"></div></div>
 <div class="toast" id="toast" role="status"></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" hidden>
+  <div class="sheet-card">
+    <div class="sheet-kicker" id="sheetKicker"></div>
+    <div class="sheet-title" id="sheetTitle"></div>
+    <div class="sheet-sub" id="sheetSub"></div>
+    <div class="sheet-list" id="sheetList"></div>
+    <div class="sheet-actions" id="sheetActions"></div>
+  </div>
+</div>
 <input type="checkbox" switch id="hapt" class="hapt" tabindex="-1" aria-hidden="true"><label for="hapt" id="haptL" class="hapt" aria-hidden="true">.</label>
 
 <script src="vendor/barcode-detector-3.2.3-ponyfill.js"></script>
@@ -267,9 +300,13 @@ function toast(msg) {
 }
 
 /* ---------- counting ---------- */
+// How a box was counted. No m = the barcode. 1 = by hand (+ or "+1 same box"). 2 = read from the letters, code and product line agreed.
+// 3 = read from the letters, confirmed with a tap. 4 = picked from the list after the letters could not be read.
+const MODE_NOTE = {1: '(added by hand)', 2: '(read from the letters)', 3: '(read from the letters, confirmed)', 4: '(picked from the list)'};
 function register(code, typed) {
   const r = resolve(code);
-  state.scans.push(typed ? {c: r.code, t: Date.now(), m: 1} : {c: r.code, t: Date.now()});
+  const m = typed === true ? 1 : (typed || 0);
+  state.scans.push(m ? {c: r.code, t: Date.now(), m} : {c: r.code, t: Date.now()});
   save(); render();
   const n = state.scans.filter(s => resolve(s.c).sku === r.sku && (r.sku || s.c === r.code)).length;
   const sub = r.kind === 'unknown' ? 'Not a known label. Counted under Not recognized.'
@@ -356,7 +393,7 @@ function render() {
   for (let i = state.scans.length - 1; i >= 0; i--) {
     const s = state.scans[i], r = resolve(s.c), li = el('li');
     const t = el('time', null, fmtTime(s.t));
-    const what = el('span', null, `${r.name} `); what.append(el('span', 'typed', s.m ? '(added by hand)' : r.code));
+    const what = el('span', null, `${r.name} `); what.append(el('span', 'typed', s.m ? `${r.code} ${MODE_NOTE[s.m] || MODE_NOTE[1]}` : r.code));
     li.append(t, what); hist.append(li);
   }
   $('histTitle').textContent = `Scan history (${state.scans.length})`;
@@ -371,10 +408,24 @@ function stamp() {
 function csvCell(v) { v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
 function buildCsv() {
   const when = new Date(state.scans.length ? state.scans[state.scans.length - 1].t : Date.now()).toISOString();
-  const out = [['count_name', 'counted_at', 'type', 'product', 'sku', 'label_code', 'count']];
-  for (const g of tally()) for (const [code, n] of g.codes)
-    out.push([state.where, when, g.r.kind, g.r.kind === 'unknown' ? '' : g.r.name, g.r.sku, code, n]);
+  // from_letters / from_list: how many of the count came from the Read the letters button (the barcode did not scan)
+  const out = [['count_name', 'counted_at', 'type', 'product', 'sku', 'label_code', 'count', 'from_letters', 'from_list']];
+  const how = missCounts();
+  for (const g of tally()) for (const [code, n] of g.codes) {
+    const h = how.by.get(code) || {letters: 0, list: 0};
+    out.push([state.where, when, g.r.kind, g.r.kind === 'unknown' ? '' : g.r.name, g.r.sku, code, n, h.letters, h.list]);
+  }
   return out.map(r => r.map(csvCell).join(',')).join('\n') + '\n';
+}
+function missCounts() {
+  const by = new Map(); let letters = 0, list = 0;
+  for (const s of state.scans) {
+    if (s.m !== 2 && s.m !== 3 && s.m !== 4) continue;
+    const c = resolve(s.c).code;
+    if (!by.has(c)) by.set(c, {letters: 0, list: 0});
+    if (s.m === 4) { by.get(c).list++; list++; } else { by.get(c).letters++; letters++; }
+  }
+  return {by, letters, list};
 }
 function buildText() {
   const rows = tally(), kinds = {comforter: 0, plus: 0, other: 0, unknown: 0};
@@ -388,6 +439,8 @@ function buildText() {
     for (const g of gs) lines.push(`${g.r.name}: ${g.n} (${[...g.codes].map(([c, n]) => `${c} ${n}`).join(', ')})`);
     lines.push('');
   }
+  const how = missCounts();
+  if (how.letters + how.list) lines.push(`Barcode did not scan on ${how.letters + how.list}: ${how.letters} read from the letters, ${how.list} picked from the list.`);
   return lines.join('\n').trim() + '\n';
 }
 async function share() {
@@ -455,12 +508,15 @@ async function start() {
   if (!detector) detector = new API.BarcodeDetector({formats: ['code_128']});
   try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) {}
   startBtn.hidden = true; running = true; lastCode = ''; candCode = ''; tick();
+  lettersBtn.disabled = false;
+  setTimeout(() => { if (running) lettersReady().catch(() => {}); }, 2500);   // load the text reader in the background
 }
 function stop() {
   running = false;
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null; track = null; torchBtn.hidden = true; torchBtn.setAttribute('aria-pressed', 'false');
   try { if (wake) wake.release(); } catch (e) {} wake = null;
+  lettersBtn.disabled = true;
 }
 let pending = false;
 function tick() {
@@ -478,7 +534,7 @@ function tick() {
 }
 async function scanFrame() {
   if (!running) return;
-  if (busy || video.readyState < 2 || !video.videoWidth) { tick(); return; }
+  if (hold || busy || video.readyState < 2 || !video.videoWidth) { tick(); return; }
   busy = true;
   try {
     // decode exactly what is visible in the (object-fit: cover) viewfinder
@@ -509,12 +565,251 @@ async function scanFrame() {
 
 // One decoded read. A stray read never counts and never resets the box already in view.
 function onRead(code, now) {
+  // a box just counted from its letters: if its barcode now scans, it is the same box
+  if (guardSku && now < guardUntil && resolve(code).sku === guardSku) { lastCode = code; lastSeen = now; guardUntil = now + COOLDOWN; return false; }
   if (code === lastCode && now - lastSeen < COOLDOWN) { lastSeen = now; return false; }   // same box, still in view
   if (code === candCode && now - candSeen < CONFIRM) {                                    // second matching read: count it
     candCode = ''; lastCode = code; lastSeen = now; register(code, false); return true;
   }
   candCode = code; candSeen = now; return false;                                          // first read: wait for a match
 }
+
+/* ---------- reading the printed letters, for a label whose barcode will not scan ---------- */
+// The label prints the product twice in letters: the code under the bars (COMF-K-W-DA) and the product lines above them
+// ("King · White · Down Alternative", then "Lightweight" or "All-Season Plus" on the next line when it applies).
+// A box counts on its own only when both were read and agree. One alone asks for a tap. Neither opens the list.
+const lettersBtn = $('lettersBtn');
+const KNOWN_CODES = new Set([...Object.keys(PRODUCTS), ...Object.keys(ALIASES)]);
+// the same codes with the hyphens taken out (the reader often drops a hyphen); a spelling shared by two codes is left out
+const LETTERS_ONLY = new Map();
+for (const c of KNOWN_CODES) { const k = c.replace(/-/g, ''); LETTERS_ONLY.set(k, LETTERS_ONLY.has(k) ? '' : c); }
+const OCR_DIR = new URL('vendor/ocr', location.href).href;
+let hold = false;                       // barcode scanning waits while the letters are read or a sheet is open
+let guardSku = '', guardUntil = 0;      // the product just counted from its letters, and until when its barcode is ignored
+let ocrWorker = null, ocrLoading = null;
+const lcanvas = document.createElement('canvas');
+const lctx = lcanvas.getContext('2d', {willReadFrequently: true});
+
+function loadScript(src) {
+  return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('load ' + src)); document.head.append(s); });
+}
+function lettersReady() {
+  if (ocrWorker) return Promise.resolve(ocrWorker);
+  if (!ocrLoading) ocrLoading = (async () => {
+    if (!window.Tesseract) await loadScript(OCR_DIR + '/tesseract.min.js');
+    const w = await window.Tesseract.createWorker('eng', 1, {workerPath: OCR_DIR + '/worker.min.js', corePath: OCR_DIR, langPath: OCR_DIR, gzip: true, workerBlobURL: false});
+    await w.setParameters({tessedit_pageseg_mode: '6', user_defined_dpi: '300'});
+    ocrWorker = w; return w;
+  })().catch(e => { ocrLoading = null; throw e; });
+  return ocrLoading;
+}
+
+// The picture the letters are read from: the viewfinder, plus half its height again (the product lines sit above the bars).
+function grabForLetters() {
+  const vw = video.videoWidth, vh = video.videoHeight, box = video.getBoundingClientRect();
+  const s = Math.max(box.width / vw, box.height / vh);
+  const sw = Math.round(Math.min(vw, box.width / s)), sh = Math.round(Math.min(vh, box.height / s * 1.5));
+  const sx = (vw - sw) / 2, sy = (vh - sh) / 2;
+  lcanvas.width = sw; lcanvas.height = sh;
+  lctx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
+  return lcanvas;
+}
+// A part of the picture, enlarged for the text reader (never past 2400 x 3000).
+const zcanvas = document.createElement('canvas');
+const zctx = zcanvas.getContext('2d');
+function enlarge(src, x, y, w, h, scale) {
+  x = Math.max(0, Math.round(x)); y = Math.max(0, Math.round(y));
+  w = Math.min(src.width - x, Math.round(w)); h = Math.min(src.height - y, Math.round(h));
+  const k = Math.min(scale, 2400 / w, 3000 / h);
+  zcanvas.width = Math.max(1, Math.round(w * k)); zcanvas.height = Math.max(1, Math.round(h * k));
+  zctx.imageSmoothingEnabled = true; zctx.imageSmoothingQuality = 'high';
+  zctx.fillStyle = '#fff'; zctx.fillRect(0, 0, zcanvas.width, zcanvas.height);
+  zctx.drawImage(src, x, y, w, h, 0, 0, zcanvas.width, zcanvas.height);
+  return zcanvas;
+}
+// Finds the barcode under the middle of the picture (where the red line is): a wide band of sharp dark/light changes
+// that keeps the same columns from row to row. Returns {x0, y0, x1, y1} in the picture's pixels, or null.
+function findBars(src) {
+  const W = src.width, H = src.height;
+  let d; try { d = src.getContext('2d').getImageData(0, 0, W, H).data; } catch (e) { return null; }
+  const lum = (x, y) => { const i = (y * W + x) * 4; return d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11; };
+  const yc = H >> 1;
+  let lo = 255, hi = 0;
+  for (let x = 0; x < W; x++) { const v = lum(x, yc); if (v < lo) lo = v; if (v > hi) hi = v; }
+  const thr = Math.max(10, (hi - lo) * 0.14), gap = Math.max(10, W * 0.03);
+  const act = (x, y) => Math.abs(lum(x + 2, y) - lum(x, y));
+  // runs of active columns on the middle row, joined across small gaps; keep the widest
+  let best = null, a = -1, last = -1;
+  for (let x = 0; x < W - 2; x++) {
+    if (act(x, yc) < thr && act(x, yc - 3) < thr && act(x, yc + 3) < thr) continue;
+    if (a < 0 || x - last > gap) { if (a >= 0 && (!best || last - a > best[1] - best[0])) best = [a, last]; a = x; }
+    last = x;
+  }
+  if (a >= 0 && (!best || last - a > best[1] - best[0])) best = [a, last];
+  if (!best || best[1] - best[0] < W * 0.12) return null;
+  const [x0, x1] = best;
+  const rowSum = y => { let t = 0; for (let x = x0; x < x1; x += 2) t += act(x, y); return t; };
+  const ref = (rowSum(yc) + rowSum(yc - 3) + rowSum(yc + 3)) / 3;
+  if (!ref) return null;
+  let y0 = yc, y1 = yc;
+  while (y0 > 2 && rowSum(y0 - 2) > ref * 0.55) y0 -= 2;
+  while (y1 < H - 3 && rowSum(y1 + 2) > ref * 0.55) y1 += 2;
+  const w = x1 - x0, h = y1 - y0;
+  if (h < w * 0.1 || h > w * 0.9) return null;
+  return {x0, y0, x1, y1};
+}
+function linesOf(data) {
+  const out = [];
+  for (const b of data.blocks || []) for (const p of b.paragraphs || []) for (const l of p.lines || [])
+    if (l.text && l.bbox) out.push({text: l.text.replace(/\s+/g, ' ').trim(), x0: l.bbox.x0, y0: l.bbox.y0, x1: l.bbox.x1, y1: l.bbox.y1});
+  return out;
+}
+// lines: [{text, x0, y0, x1, y1}] in a picture W x H. Returns {code, sku}: the label code read under the bars (exact match to a
+// known label, never a near match: real codes differ by one letter) and the product the product lines spell. Either may be ''.
+function parseLetters(lines, W, H, strip) {
+  const cx = W / 2, cy = H / 2, EDGE = strip ? -1 : Math.max(6, W * 0.012);   // strip: a crop made around the code, edges are fine
+  const mid = l => Math.hypot((l.x0 + l.x1) / 2 - cx, (l.y0 + l.y1) / 2 - cy);
+  let code = '', cd = Infinity, sku = '', sd = Infinity;
+  for (const l of lines) {
+    if (l.x0 < EDGE || l.x1 > W - EDGE) continue;                    // a line that runs off the picture may be cut short
+    const t = l.text.toUpperCase().replace(/[\u2014\u2013_~]/g, '-').replace(/\s*-\s*/g, '-');
+    let hit = '';
+    const re = /[A-Z]+(?:-[A-Z]+)+/g; let m;
+    while ((m = re.exec(t))) {
+      if (!KNOWN_CODES.has(m[0])) continue;
+      // "COMF-K-S-DA LW": a hyphen read as a space must not turn a Lightweight label into an All-Season one
+      const next = (/^[^A-Z]*([A-Z]+)/.exec(t.slice(re.lastIndex)) || [])[1] || '';
+      hit = (next && LETTERS_ONLY.get(m[0].replace(/-/g, '') + next)) || m[0];
+    }
+    if (!hit && strip) hit = LETTERS_ONLY.get(t.replace(/[^A-Z]/g, '')) || '';   // the strip holds only the code: its letters must spell one exactly
+    if (hit && mid(l) < cd) { cd = mid(l); code = hit; }
+  }
+  for (const l of lines) {
+    const low = l.text.toLowerCase();
+    const sz = /\b(king|queen)\b/.exec(low), col = /\b(white|stone|navy|slate)\b/.exec(low);
+    if (!sz || !col) continue;
+    const cut = l.x1 > W - EDGE, h = Math.max(8, l.y1 - l.y0);
+    let fill = '';
+    if (/\bdown\s*alt/.test(low)) fill = 'DA';
+    else if (!cut && l.x0 >= EDGE && /\bdown\b[^a-z]*$/.test(low)) fill = 'D';   // "Down" must end the line, with the whole line in view
+    if (!fill) continue;
+    // the weight line, when there is one, sits directly under this line
+    const under = lines.filter(m => m !== l && m.y0 > l.y0 + h * 0.4 && m.y0 < l.y1 + h * 2.2 && m.x1 > l.x0 && m.x0 < l.x1).map(m => m.text.toLowerCase());
+    let weight = '';
+    if (under.some(u => /light\s*weight/.test(u))) weight = '-LW';
+    else if (under.some(u => /\bplus\b/.test(u))) weight = '-PL';
+    else if (l.y1 + h * 2.2 > H) continue;                           // the weight line could be below the picture
+    const s = `COMF-${sz[1] === 'king' ? 'K' : 'Q'}-${{white: 'W', stone: 'S', navy: 'N', slate: 'SL'}[col[1]]}-${fill}${weight}`;
+    if (PRODUCTS[s] && mid(l) < sd) { sd = mid(l); sku = s; }
+  }
+  return {code, sku};
+}
+
+function lettersBusy(on, text) {
+  lettersBtn.classList.toggle('busy', on); lettersBtn.disabled = on || !running;
+  $('lettersText').textContent = on ? (text || 'Reading the letters…') : 'Read the letters';
+}
+function countFromLetters(code, mode) {
+  const r = resolve(code);
+  guardSku = r.sku; guardUntil = performance.now() + 2500;
+  lastCode = ''; candCode = '';
+  register(code, mode);
+}
+let sheetOpen = false;
+function closeSheet() { $('sheet').hidden = true; sheetOpen = false; hold = false; lettersBusy(false); }
+function openSheet(kicker, title, sub, actions, listItems) {
+  $('sheetKicker').textContent = kicker; $('sheetTitle').textContent = title; $('sheetSub').textContent = sub || '';
+  const acts = $('sheetActions'); acts.replaceChildren();
+  for (const [label, cls, fn] of actions) { const b = el('button', 'btn ' + (cls || ''), label); b.onclick = fn; acts.append(b); }
+  const list = $('sheetList'); list.replaceChildren();
+  for (const it of listItems || []) {
+    if (it.group) { list.append(el('div', 'grp', it.group)); continue; }
+    const b = el('button'); b.append(el('span', null, it.name), el('span', 'cnt', it.note || '')); b.onclick = it.fn; list.append(b);
+  }
+  $('sheet').hidden = false; sheetOpen = true; hold = true;
+  $('sheet').querySelector('.sheet-card').scrollTop = 0;
+}
+function pickList(kicker, title, sub) {
+  const rows = tally().filter(g => g.r.sku), seen = new Set(rows.map(g => g.r.sku)), items = [];
+  const add = (sku, note) => items.push({name: PRODUCTS[sku].name, note, fn: () => { closeSheet(); countFromLetters(sku, 4); }});
+  if (rows.length) { items.push({group: 'Already in this count'}); for (const g of rows) add(g.r.sku, `${g.n} so far`); }
+  const rest = Object.keys(PRODUCTS).filter(k => !seen.has(k) && PRODUCTS[k].kind !== 'other' && !/^COMF-Q-(N|SL)-/.test(k) && !/^COMF-Q-.*-PL$/.test(k) && !/^COMF-K-(N|SL)-.*-PL$/.test(k));
+  if (rest.length) { items.push({group: 'Other comforters'}); for (const k of rest) add(k, ''); }
+  openSheet(kicker, title, sub, [['Cancel', '', closeSheet]], items);
+}
+function confirmSheet(code, source) {
+  const r = resolve(code);
+  openSheet('Read from the letters', r.name, `${source}. Check it against the box.`, [
+    ['Count it', 'primary', () => { closeSheet(); countFromLetters(code, 3); }],
+    ['Not this one: pick from the list', '', () => pickList('Pick the product', 'Which box is it?', '')],
+    ['Cancel', '', closeSheet]]);
+}
+async function readLetters() {
+  if (!running || hold) return;
+  // the box the barcode was reading at the moment of the press, if any: it is already counted
+  const seenSku = lastCode && performance.now() - lastSeen < COOLDOWN ? resolve(lastCode).sku : '';
+  hold = true; lettersBusy(true); audio();
+  let code = '', sku = '', failed = false;
+  try {
+    const w = await lettersReady();
+    const t0 = performance.now();
+    const read = async (cv, psm) => {   // psm 7 = one line (the code strip, capitals and hyphens only); 6 = a block of text
+      await w.setParameters({tessedit_pageseg_mode: String(psm), tessedit_char_whitelist: psm === 7 ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZ-' : ''});
+      return linesOf((await w.recognize(cv, {}, {text: false, blocks: true})).data);
+    };
+    lastLetters = {tries: []};
+    for (let i = 0; i < 3; i++) {
+      if (i && performance.now() - t0 > 6000) break;
+      if (i) await new Promise(r => setTimeout(r, 120));            // a fresh frame for each try
+      const base = grabForLetters(), bars = findBars(base), log = {bars};
+      let pxmm = 0;
+      if (bars) {
+        const bw = bars.x1 - bars.x0, bh = bars.y1 - bars.y0;
+        pxmm = bh / 14.7;                                           // the bars on our box labels are 14.7 mm tall
+        log.strip = [];
+        for (const f of [1, 1.6]) {                                 // the code sits in the strip just under the bars; two sizes
+          if (code) break;
+          const cv = enlarge(base, bars.x0 - bw * 0.1, bars.y1 + bh * 0.07, bw * 1.2, bh * 0.5, Math.min(7, Math.max(1, f * 32 / (bh * 0.15))));
+          const ls = await read(cv, 7);
+          log.strip.push(ls.map(l => l.text).join(' / ')); code = parseLetters(ls, cv.width, cv.height, true).code;
+        }
+      }
+      if (!code || !sku) {                                          // the product lines, and the code if still missing
+        const want = pxmm ? 30 / (2.7 * pxmm) : 2;                  // product-line capitals are about 2.7 mm; the reader likes them near 30 px
+        const scale = Math.min(3, Math.max(1.2, want * (i === 1 ? 1.4 : 1)));
+        let cv;
+        if (bars && i === 0) {                                      // first try: only the part of the label around the bars (faster)
+          const bh = bars.y1 - bars.y0;
+          cv = enlarge(base, bars.x0 - bh * 1.2, bars.y0 - bh * 3.0, bh * 8.2, bh * 4.8, scale);
+        } else cv = enlarge(base, 0, 0, base.width, base.height, scale);
+        const ls = await read(cv, 6), got = parseLetters(ls, cv.width, cv.height);
+        log.scale = +scale.toFixed(2); log.size = cv.width + 'x' + cv.height; log.lines = ls.map(l => l.text);
+        code = code || got.code; sku = sku || got.sku;
+      }
+      log.ms = Math.round(performance.now() - t0); log.code = code; log.sku = sku; lastLetters.tries.push(log);
+      if (code && sku) break;
+      if (i >= 1 && (code || sku)) break;
+    }
+  } catch (e) { failed = true; lastLetters = {error: String(e)}; }
+  if (!running) { hold = false; lettersBusy(false); return; }
+  const codeSku = code ? resolve(code).sku : '';
+  if (seenSku && (codeSku === seenSku || sku === seenSku)) {         // the barcode did read it: do not count it twice
+    hold = false; lettersBusy(false); lastSeen = performance.now(); toast('Already counted. The barcode read this box.'); return;
+  }
+  if (code && sku && codeSku === sku) { hold = false; lettersBusy(false); countFromLetters(code, 2); return; }
+  if (code && sku) {                                                 // the two disagree: James decides
+    openSheet('The letters disagree', 'Which box is it?', `The code under the bars reads ${code}. The product line reads ${PRODUCTS[sku].name}.`, [
+      [resolve(code).name, 'primary', () => { closeSheet(); countFromLetters(code, 3); }],
+      [PRODUCTS[sku].name, 'primary', () => { closeSheet(); countFromLetters(sku, 3); }],
+      ['Neither: pick from the list', '', () => pickList('Pick the product', 'Which box is it?', '')],
+      ['Cancel', '', closeSheet]]);
+  } else if (code) confirmSheet(code, `Read from the code under the bars (${code})`);
+  else if (sku) confirmSheet(sku, 'Read from the product line above the bars');
+  else pickList(failed ? 'The text reader did not load' : 'Could not read the letters',
+    'Which box is it?', failed ? 'It needs a signal the first time. Pick the product for now.' : 'Hold the whole label in the picture and try again, or pick the product.');
+  SOUNDS.undo();
+}
+let lastLetters = null;
 
 /* ---------- wiring ---------- */
 startBtn.onclick = start;
@@ -523,6 +818,8 @@ torchBtn.onclick = async () => {
   const on = torchBtn.getAttribute('aria-pressed') !== 'true';
   try { await track.applyConstraints({advanced: [{torch: on}]}); torchBtn.setAttribute('aria-pressed', String(on)); } catch (e) { toast('The light is not available'); }
 };
+lettersBtn.onclick = readLetters;
+$('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };
 undoBtn.onclick = undo;
 againBtn.onclick = () => { const l = state.scans[state.scans.length - 1]; if (l) register(l.c, true); };
 $('shareBtn').onclick = share;
@@ -533,7 +830,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && running) { stop(); showStart('Tap to resume scanning', 'Your count is saved.'); }
 });
 
-window.boxcount = {register, undo, resolve, buildCsv, buildText, onRead, state: () => state};   // for testing
+window.boxcount = {register, undo, resolve, buildCsv, buildText, onRead, parseLetters, readLetters, lettersReady, lastLetters: () => lastLetters, state: () => state};   // for testing
 render();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
