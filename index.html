@@ -234,6 +234,9 @@ const ALIASES = {
   'K-W-D-B': 'COMF-K-W-D', 'K-ST-D-B': 'COMF-K-S-D',
   'K-W-DA-B': 'COMF-K-W-DA-PL', 'K-ST-DA-B': 'COMF-K-S-DA-PL'
 };
+// Two boxes with the same words on the label. Since 11/3/2026 a Plus box label prints the same product line as a regular
+// King All-Season ("King · Stone · Down Alternative", no "All-Season Plus" line). Only the code (-PL, or an old …-B) differs.
+const TWIN = {'COMF-K-W-DA': 'COMF-K-W-DA-PL', 'COMF-K-S-DA': 'COMF-K-S-DA-PL'};
 const GROUPS = [['comforter', 'Comforters'], ['plus', 'All-Season Plus'], ['other', 'Sheets and pillowcases'], ['unknown', 'Not recognized']];
 
 function norm(code) { return String(code).trim().toUpperCase(); }
@@ -569,15 +572,24 @@ function onRead(code, now) {
   if (guardSku && now < guardUntil && resolve(code).sku === guardSku) { lastCode = code; lastSeen = now; guardUntil = now + COOLDOWN; return false; }
   if (code === lastCode && now - lastSeen < COOLDOWN) { lastSeen = now; return false; }   // same box, still in view
   if (code === candCode && now - candSeen < CONFIRM) {                                    // second matching read: count it
-    candCode = ''; lastCode = code; lastSeen = now; register(code, false); return true;
+    candCode = ''; lastCode = code; lastSeen = now;
+    const s = resolve(code).sku, last = state.scans[state.scans.length - 1];
+    // the same box, counted a moment ago from its letters as the other one of a regular/Plus pair: the barcode is right
+    if (guardSku && now < guardUntil && (TWIN[s] === guardSku || TWIN[guardSku] === s) && last && last.m >= 2 && resolve(last.c).sku === guardSku) {
+      state.scans.pop(); guardSku = s; guardUntil = now + COOLDOWN;
+    }
+    register(code, false); return true;
   }
   candCode = code; candSeen = now; return false;                                          // first read: wait for a match
 }
 
 /* ---------- reading the printed letters, for a label whose barcode will not scan ---------- */
 // The label prints the product twice in letters: the code under the bars (COMF-K-W-DA) and the product lines above them
-// ("King · White · Down Alternative", then "Lightweight" or "All-Season Plus" on the next line when it applies).
+// ("King · White · Down Alternative", then "Lightweight" on the next line when it applies).
 // A box counts on its own only when both were read and agree. One alone asks for a tap. Neither opens the list.
+// A King White or Stone Down Alternative label is the exception (see TWIN): the product line is the same on a regular box
+// and a Plus box, so only a code read as -PL counts on its own, as Plus. A regular read is never counted without a tap,
+// because a -PL the reader missed looks exactly like the regular code.
 const lettersBtn = $('lettersBtn');
 const KNOWN_CODES = new Set([...Object.keys(PRODUCTS), ...Object.keys(ALIASES)]);
 // the same codes with the hyphens taken out (the reader often drops a hyphen); a spelling shared by two codes is left out
@@ -677,11 +689,12 @@ function parseLetters(lines, W, H, strip) {
     const re = /[A-Z]+(?:-[A-Z]+)+/g; let m;
     while ((m = re.exec(t))) {
       if (!KNOWN_CODES.has(m[0])) continue;
+      if (t[re.lastIndex] === '-') continue;                         // "COMF-K-W-DA-": the end is missing, and a cut -PL or -LW code spells a shorter one
       // "COMF-K-S-DA LW": a hyphen read as a space must not turn a Lightweight label into an All-Season one
       const next = (/^[^A-Z]*([A-Z]+)/.exec(t.slice(re.lastIndex)) || [])[1] || '';
       hit = (next && LETTERS_ONLY.get(m[0].replace(/-/g, '') + next)) || m[0];
     }
-    if (!hit && strip) hit = LETTERS_ONLY.get(t.replace(/[^A-Z]/g, '')) || '';   // the strip holds only the code: its letters must spell one exactly
+    if (!hit && strip && !/-$/.test(t.trim())) hit = LETTERS_ONLY.get(t.replace(/[^A-Z]/g, '')) || '';   // the strip holds only the code: its letters must spell one exactly
     if (hit && mid(l) < cd) { cd = mid(l); code = hit; }
   }
   for (const l of lines) {
@@ -744,6 +757,17 @@ function confirmSheet(code, source) {
     ['Not this one: pick from the list', '', () => pickList('Pick the product', 'Which box is it?', '')],
     ['Cancel', '', closeSheet]]);
 }
+function plusOrRegular(reg, code) {
+  const plus = TWIN[reg], who = PRODUCTS[reg].name.replace(' All-Season', '');
+  const count = c => () => { closeSheet(); countFromLetters(c, 3); };
+  openSheet('Read from the letters', `${who}: regular or Plus?`,
+    'The words are the same on both boxes. Look at the code under the bars: on a Plus box it ends in -PL (or -B on an old sticker). '
+      + (code ? `The app read ${code}, but a missed -PL reads the same.` : 'The app could not read the code.'), [
+    [PRODUCTS[reg].name, 'primary', count(reg)],
+    [PRODUCTS[plus].name, 'primary', count(plus)],
+    ['Neither: pick from the list', '', () => pickList('Pick the product', 'Which box is it?', '')],
+    ['Cancel', '', closeSheet]]);
+}
 async function readLetters() {
   if (!running || hold) return;
   // the box the barcode was reading at the moment of the press, if any: it is already counted
@@ -788,23 +812,27 @@ async function readLetters() {
       }
       log.ms = Math.round(performance.now() - t0); log.code = code; log.sku = sku; lastLetters.tries.push(log);
       if (code && sku) break;
-      if (i >= 1 && (code || sku)) break;
+      if (i >= 1 && (code || sku) && !(TWIN[sku] && !code)) break;     // regular or Plus: only the code can say, so use the last try
     }
   } catch (e) { failed = true; lastLetters = {error: String(e)}; }
   if (!running) { hold = false; lettersBusy(false); return; }
   const codeSku = code ? resolve(code).sku : '';
-  if (seenSku && (codeSku === seenSku || sku === seenSku)) {         // the barcode did read it: do not count it twice
+  if (seenSku && (codeSku === seenSku || sku === seenSku || TWIN[sku] === seenSku)) {   // the barcode did read it: do not count it twice
     hold = false; lettersBusy(false); lastSeen = performance.now(); toast('Already counted. The barcode read this box.'); return;
   }
-  if (code && sku && codeSku === sku) { hold = false; lettersBusy(false); countFromLetters(code, 2); return; }
-  if (code && sku) {                                                 // the two disagree: James decides
-    openSheet('The letters disagree', 'Which box is it?', `The code under the bars reads ${code}. The product line reads ${PRODUCTS[sku].name}.`, [
-      [resolve(code).name, 'primary', () => { closeSheet(); countFromLetters(code, 3); }],
-      [PRODUCTS[sku].name, 'primary', () => { closeSheet(); countFromLetters(sku, 3); }],
+  if (code && sku && (codeSku === sku || codeSku === TWIN[sku])) {   // the two agree (a -PL code fits the regular product line)
+    if (TWIN[codeSku]) plusOrRegular(codeSku, code);                 // read as the regular box of a regular/Plus pair: James decides
+    else { hold = false; lettersBusy(false); countFromLetters(code, 2); return; }
+  } else if (code && sku) {                                                 // the two disagree: James decides
+    const twin = TWIN[sku], opts = [[resolve(code).name, 'primary', () => { closeSheet(); countFromLetters(code, 3); }],
+      [PRODUCTS[sku].name, 'primary', () => { closeSheet(); countFromLetters(sku, 3); }]];
+    if (twin && twin !== codeSku) opts.push([PRODUCTS[twin].name, 'primary', () => { closeSheet(); countFromLetters(twin, 3); }]);
+    openSheet('The letters disagree', 'Which box is it?', `The code under the bars reads ${code}. The product line reads ${PRODUCTS[sku].name}.`
+      + (twin ? ' A Plus box prints the same product line: its code ends in -PL.' : ''), [...opts,
       ['Neither: pick from the list', '', () => pickList('Pick the product', 'Which box is it?', '')],
       ['Cancel', '', closeSheet]]);
-  } else if (code) confirmSheet(code, `Read from the code under the bars (${code})`);
-  else if (sku) confirmSheet(sku, 'Read from the product line above the bars');
+  } else if (code) { if (TWIN[codeSku]) plusOrRegular(codeSku, code); else confirmSheet(code, `Read from the code under the bars (${code})`); }
+  else if (sku) { if (TWIN[sku]) plusOrRegular(sku, ''); else confirmSheet(sku, 'Read from the product line above the bars'); }
   else pickList(failed ? 'The text reader did not load' : 'Could not read the letters',
     'Which box is it?', failed ? 'It needs a signal the first time. Pick the product for now.' : 'Hold the whole label in the picture and try again, or pick the product.');
   SOUNDS.undo();
